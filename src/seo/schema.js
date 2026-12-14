@@ -35,7 +35,7 @@ const asText = (value) => (typeof value === 'string' ? value.replace(/\s+/g, ' '
 export function organizationSchema() {
   return compact({
     '@context': 'https://schema.org',
-    '@type': 'TravelAgency',
+    '@type': ['Organization', 'TravelAgency'],
     '@id': `${SITE_URL}/#organization`,
     name: SITE_NAME,
     url: `${SITE_URL}/`,

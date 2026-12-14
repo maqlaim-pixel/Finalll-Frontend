@@ -1,20 +1,41 @@
 /**
- * Google Analytics 4 loader and event helpers.
+ * Tracking layer: Google Tag Manager dataLayer bridge, plus optional direct
+ * loaders for Google Analytics 4, Google Ads and Meta Pixel.
  *
- * - Loads only when VITE_GA_MEASUREMENT_ID is configured.
- * - Loads only after the visitor grants analytics consent, and the consent
- *   preference is stored locally.
- * - Every event is de-duplicated so page views and button clicks never double
- *   count (including React StrictMode double effects).
+ * - The GTM container (GTM-NVCZD65G) is installed in index.html and loads on
+ *   every page. Every tracked event is also pushed to window.dataLayer, so a
+ *   GTM tag can send it to GA4, Google Ads or Meta.
+ * - Direct GA4 (gtag.js) loads only when VITE_GA_MEASUREMENT_ID is set and the
+ *   visitor granted analytics consent.
+ * - Google Ads (VITE_GOOGLE_ADS_ID + VITE_GOOGLE_ADS_CONVERSION_LABEL) and
+ *   Meta Pixel (VITE_META_PIXEL_ID) load only after consent.
+ * - Events are de-duplicated so page views and clicks never double count
+ *   (including React StrictMode double effects).
  */
 
 const MEASUREMENT_ID = String((import.meta.env && import.meta.env.VITE_GA_MEASUREMENT_ID) || '').trim()
-export const analyticsConfigured = Boolean(MEASUREMENT_ID)
+const ADS_ID = String((import.meta.env && import.meta.env.VITE_GOOGLE_ADS_ID) || '').trim()
+const ADS_CONVERSION_LABEL = String(
+  (import.meta.env && import.meta.env.VITE_GOOGLE_ADS_CONVERSION_LABEL) || '',
+).trim()
+const PIXEL_ID = String((import.meta.env && import.meta.env.VITE_META_PIXEL_ID) || '').trim()
+
+/** Container installed in index.html. Kept here for reference and tooling. */
+export const GTM_ID = 'GTM-NVCZD65G'
+export const adsConfigured = Boolean(ADS_ID)
+export const pixelConfigured = Boolean(PIXEL_ID)
+export const analyticsConfigured = Boolean(MEASUREMENT_ID || ADS_ID || PIXEL_ID)
 
 const CONSENT_KEY = 'maqlaim_analytics_consent'
 const EVENT_DEDUPE_MS = 1200
 
+/** Events that count as a business lead for Google Ads and Meta conversions. */
+const LEAD_EVENTS = new Set(['generate_lead', 'package_enquiry', 'contact_form_submit', 'enquiry_submit'])
+const CONTACT_EVENTS = new Set(['phone_click', 'whatsapp_click'])
+
 let initialized = false
+let adsLoaded = false
+let pixelLoaded = false
 let lastPageView = ''
 let lastEvent = { key: '', at: 0 }
 const consentListeners = new Set()
@@ -32,6 +53,53 @@ export function hasAnalyticsConsent() {
   return getAnalyticsConsent() === 'granted'
 }
 
+/**
+ * dataLayer events carry no personal data. They are sent unless the visitor
+ * explicitly declined, so GTM can trigger on them while GTM Consent Mode
+ * controls which tags may store data.
+ */
+function isTrackingAllowed() {
+  return getAnalyticsConsent() !== 'denied'
+}
+
+/**
+ * Push an event to the GTM dataLayer. Tag Manager uses `event` in a custom
+ * event trigger, for example `generate_lead` or `whatsapp_click`.
+ */
+export function pushDataLayerEvent(event, params = {}) {
+  if (typeof window === 'undefined' || !event) return
+  window.dataLayer = window.dataLayer || []
+  window.dataLayer.push({ event, ...params })
+}
+
+function ensureGtag() {
+  if (typeof window === 'undefined') return null
+  window.dataLayer = window.dataLayer || []
+  if (typeof window.gtag !== 'function') {
+    window.gtag = function gtag() {
+      window.dataLayer.push(arguments)
+    }
+  }
+  return window.gtag
+}
+
+/** Share the consent choice with GTM Consent Mode and any direct tag. */
+function applyConsentState(value) {
+  const granted = value === 'granted'
+  pushDataLayerEvent('consent_update', {
+    analytics_consent: granted ? 'granted' : 'denied',
+    ads_consent: granted ? 'granted' : 'denied',
+  })
+  if (typeof window.gtag === 'function') {
+    window.gtag('consent', 'update', {
+      ad_storage: granted ? 'granted' : 'denied',
+      ad_user_data: granted ? 'granted' : 'denied',
+      ad_personalization: granted ? 'granted' : 'denied',
+      analytics_storage: granted ? 'granted' : 'denied',
+    })
+  }
+}
+
 export function setAnalyticsConsent(value) {
   try {
     window.localStorage.setItem(CONSENT_KEY, value)
@@ -39,7 +107,8 @@ export function setAnalyticsConsent(value) {
     /* storage can be blocked; consent still applies for this session */
   }
   consentListeners.forEach((listener) => listener(value))
-  if (value === 'granted') loadGtag()
+  applyConsentState(value)
+  if (value === 'granted') loadTracking()
 }
 
 export function subscribeAnalyticsConsent(listener) {
@@ -47,23 +116,27 @@ export function subscribeAnalyticsConsent(listener) {
   return () => consentListeners.delete(listener)
 }
 
+function loadTracking() {
+  if (typeof window === 'undefined' || !hasAnalyticsConsent()) return
+  loadGtag()
+  loadGoogleAds()
+  loadMetaPixel()
+}
+
 function loadGtag() {
-  if (typeof window === 'undefined' || initialized || !analyticsConfigured || !hasAnalyticsConsent()) return
+  if (typeof window === 'undefined' || initialized || !MEASUREMENT_ID || !hasAnalyticsConsent()) return
   initialized = true
 
-  window.dataLayer = window.dataLayer || []
-  window.gtag = function gtag() {
-    window.dataLayer.push(arguments)
-  }
+  const gtag = ensureGtag()
 
-  window.gtag('js', new Date())
-  window.gtag('consent', 'default', {
+  gtag('js', new Date())
+  gtag('consent', 'default', {
     ad_storage: 'denied',
     ad_user_data: 'denied',
     ad_personalization: 'denied',
     analytics_storage: 'granted',
   })
-  window.gtag('config', MEASUREMENT_ID, {
+  gtag('config', MEASUREMENT_ID, {
     send_page_view: false,
     anonymize_ip: true,
     transport_type: 'beacon',
@@ -78,9 +151,82 @@ function loadGtag() {
   }
 }
 
+/** Google Ads remarketing and conversion tracking (consent required). */
+function loadGoogleAds() {
+  if (typeof window === 'undefined' || adsLoaded || !ADS_ID || !hasAnalyticsConsent()) return
+  adsLoaded = true
+
+  const gtag = ensureGtag()
+  gtag('js', new Date())
+  gtag('config', ADS_ID, { anonymize_ip: true })
+
+  if (!document.querySelector(`script[data-google-ads="${ADS_ID}"]`)) {
+    const script = document.createElement('script')
+    script.async = true
+    script.dataset.googleAds = ADS_ID
+    script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(ADS_ID)}`
+    document.head.appendChild(script)
+  }
+}
+
+/** Meta (Facebook) Pixel, used for Lead and Contact conversion tracking. */
+function loadMetaPixel() {
+  if (typeof window === 'undefined' || pixelLoaded || !PIXEL_ID || !hasAnalyticsConsent()) return
+  pixelLoaded = true
+
+  if (typeof window.fbq !== 'function') {
+    const fbq = function fbq() {
+      if (fbq.callMethod) fbq.callMethod.apply(fbq, arguments)
+      else fbq.queue.push(arguments)
+    }
+    if (!window._fbq) window._fbq = fbq
+    fbq.push = fbq
+    fbq.loaded = true
+    fbq.version = '2.0'
+    fbq.queue = []
+    window.fbq = fbq
+
+    const script = document.createElement('script')
+    script.async = true
+    script.src = 'https://connect.facebook.net/en_US/fbevents.js'
+    document.head.appendChild(script)
+  }
+
+  window.fbq('init', PIXEL_ID)
+  window.fbq('track', 'PageView')
+}
+
+/** Map a site event to a Google Ads conversion and a Meta Pixel standard event. */
+function trackConversion(name, params = {}) {
+  if (typeof window === 'undefined' || !hasAnalyticsConsent()) return
+
+  if (LEAD_EVENTS.has(name)) {
+    if (ADS_ID && ADS_CONVERSION_LABEL) {
+      const gtag = ensureGtag()
+      gtag('event', 'conversion', {
+        send_to: `${ADS_ID}/${ADS_CONVERSION_LABEL}`,
+        value: Number(params.value) || 0,
+        currency: params.currency || 'INR',
+      })
+    }
+    if (typeof window.fbq === 'function') {
+      window.fbq('track', 'Lead', {
+        content_name: params.package_name || params.subject || params.source || name,
+      })
+    }
+    return
+  }
+
+  if (CONTACT_EVENTS.has(name) && typeof window.fbq === 'function') {
+    window.fbq('track', 'Contact', { content_name: name })
+  }
+}
+
 export function initAnalytics() {
-  if (typeof window === 'undefined' || !analyticsConfigured) return
-  loadGtag()
+  if (typeof window === 'undefined') return
+  const consent = getAnalyticsConsent()
+  if (consent) applyConsentState(consent)
+  if (consent === 'granted') loadTracking()
 }
 
 const TRACKABLE_EXCLUSIONS = ['/admin', '/account', '/login', '/register', '/verify-otp', '/forgot-password']
@@ -91,24 +237,39 @@ export function isTrackablePath(pathname = '/') {
 }
 
 export function trackPageView(pathname = '/') {
-  if (!analyticsConfigured || !hasAnalyticsConsent() || !isTrackablePath(pathname)) return
-  loadGtag()
+  if (typeof window === 'undefined') return
   const path = pathname.split(/[?#]/, 1)[0] || '/'
+  if (!isTrackablePath(path)) return
   if (lastPageView === path) return
   lastPageView = path
-  window.gtag('event', 'page_view', {
+
+  const payload = {
     page_path: path,
     page_location: window.location.href,
     page_title: document.title,
-  })
+  }
+
+  if (isTrackingAllowed()) pushDataLayerEvent('page_view', payload)
+  if (!MEASUREMENT_ID || !hasAnalyticsConsent()) return
+
+  loadGtag()
+  window.gtag('event', 'page_view', payload)
 }
 
 export function trackEvent(name, params = {}) {
-  if (!analyticsConfigured || !hasAnalyticsConsent() || !name) return
-  loadGtag()
+  if (typeof window === 'undefined' || !name) return
+
   const key = `${name}:${JSON.stringify(params)}`
   const now = Date.now()
   if (lastEvent.key === key && now - lastEvent.at < EVENT_DEDUPE_MS) return
   lastEvent = { key, at: now }
-  window.gtag('event', name, params)
+
+  if (isTrackingAllowed()) pushDataLayerEvent(name, params)
+  if (!hasAnalyticsConsent()) return
+
+  if (MEASUREMENT_ID) {
+    loadGtag()
+    window.gtag('event', name, params)
+  }
+  trackConversion(name, params)
 }

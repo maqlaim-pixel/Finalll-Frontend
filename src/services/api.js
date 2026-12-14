@@ -48,6 +48,7 @@
 
 
 import axios from 'axios'
+import { trackEvent } from '../utils/analytics'
 
 const configuredApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
 const API_BASE_URL = import.meta.env.DEV
@@ -87,8 +88,24 @@ api.interceptors.request.use(config => {
   return config
 })
 
+/** Lead and enquiry forms all post to these endpoints; count each success once. */
+const LEAD_ENDPOINT_PATTERN = /(enquiries|contact-enquiries|leads\/public\/submit)/i
+
 api.interceptors.response.use(
-    response => response,
+    response => {
+      const config = response.config || {}
+      if (
+          (config.method || '').toLowerCase() === 'post' &&
+          LEAD_ENDPOINT_PATTERN.test(config.url || '')
+      ) {
+        trackEvent('generate_lead', {
+          source: 'form',
+          endpoint: config.url,
+          page_path: typeof window !== 'undefined' ? window.location.pathname : '',
+        })
+      }
+      return response
+    },
     error => {
       if (
           error.response?.status === 401 &&
