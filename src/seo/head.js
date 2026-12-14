@@ -71,6 +71,7 @@ export function injectHead(html, meta) {
   let output = html
     .replace(/<title>[\s\S]*?<\/title>\s*/i, '')
     .replace(/<meta\s+name="description"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name="robots"[^>]*>\s*/gi, '')
     .replace(/<meta\s+(?:property|name)="(?:og:[^"]+|twitter:[^"]+|article:[^"]+)"[^>]*>\s*/gi, '')
     .replace(/<link\s+rel="canonical"[^>]*>\s*/gi, '')
 
