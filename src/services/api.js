@@ -88,19 +88,33 @@ api.interceptors.request.use(config => {
   return config
 })
 
-/** Lead and enquiry forms all post to these endpoints; count each success once. */
-const LEAD_ENDPOINT_PATTERN = /(enquiries|contact-enquiries|leads\/public\/submit)/i
+/**
+ * Lead and enquiry forms all post to these exact endpoints. Only a confirmed
+ * success response from one of them counts as a lead (and a Google Ads
+ * conversion). Admin routes, OTP routes and other URLs never match.
+ */
+const LEAD_ENDPOINT_PATTERN = /^\/(?:customer\/enquiries|local-travel\/enquiries|contact-enquiries|leads\/public\/submit)\/?$/i
+
+/** True only when the backend confirmed the enquiry was saved. */
+function isConfirmedLeadResponse(response) {
+  const data = response && response.data
+  if (!data || typeof data !== 'object') return false
+  if (data.success === false || data.error) return false
+  return data.success === true || data.id != null || data.enquiryRef != null
+}
 
 api.interceptors.response.use(
     response => {
       const config = response.config || {}
+      const endpoint = (config.url || '').split('?')[0]
       if (
           (config.method || '').toLowerCase() === 'post' &&
-          LEAD_ENDPOINT_PATTERN.test(config.url || '')
+          LEAD_ENDPOINT_PATTERN.test(endpoint) &&
+          isConfirmedLeadResponse(response)
       ) {
         trackEvent('generate_lead', {
           source: 'form',
-          endpoint: config.url,
+          endpoint,
           page_path: typeof window !== 'undefined' ? window.location.pathname : '',
         })
       }

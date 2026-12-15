@@ -14,26 +14,33 @@
  */
 
 const MEASUREMENT_ID = String((import.meta.env && import.meta.env.VITE_GA_MEASUREMENT_ID) || '').trim()
-/** Google Ads tag installed globally in index.html (all pages). */
+/** Google Ads tag and lead-form conversion installed for the whole site. */
 export const INSTALLED_ADS_ID = 'AW-18634027563'
+export const INSTALLED_ADS_CONVERSION_LABEL = '5e79CLOokMwdEKvksrVF'
 const CONFIGURED_ADS_ID = String((import.meta.env && import.meta.env.VITE_GOOGLE_ADS_ID) || '').trim()
 const ADS_ID = CONFIGURED_ADS_ID || INSTALLED_ADS_ID
-const ADS_CONVERSION_LABEL = String(
+const CONFIGURED_ADS_CONVERSION_LABEL = String(
   (import.meta.env && import.meta.env.VITE_GOOGLE_ADS_CONVERSION_LABEL) || '',
 ).trim()
+const ADS_CONVERSION_LABEL = CONFIGURED_ADS_CONVERSION_LABEL || INSTALLED_ADS_CONVERSION_LABEL
 const PIXEL_ID = String((import.meta.env && import.meta.env.VITE_META_PIXEL_ID) || '').trim()
 
 /** Container installed in index.html. Kept here for reference and tooling. */
 export const GTM_ID = 'GTM-NVCZD65G'
-export const adsConfigured = Boolean(CONFIGURED_ADS_ID || ADS_CONVERSION_LABEL)
+export const adsConfigured = Boolean(CONFIGURED_ADS_ID || CONFIGURED_ADS_CONVERSION_LABEL)
 export const pixelConfigured = Boolean(PIXEL_ID)
-export const analyticsConfigured = Boolean(MEASUREMENT_ID || CONFIGURED_ADS_ID || ADS_CONVERSION_LABEL || PIXEL_ID)
+export const analyticsConfigured = Boolean(
+  MEASUREMENT_ID || CONFIGURED_ADS_ID || CONFIGURED_ADS_CONVERSION_LABEL || PIXEL_ID,
+)
 
 const CONSENT_KEY = 'maqlaim_analytics_consent'
 const EVENT_DEDUPE_MS = 1200
 
-/** Events that count as a business lead for Google Ads and Meta conversions. */
-const LEAD_EVENTS = new Set(['generate_lead', 'package_enquiry', 'contact_form_submit', 'enquiry_submit'])
+/**
+ * Events that count as a confirmed lead. Only the API success interceptor
+ * sends `generate_lead`, so page views, clicks and failed forms never count.
+ */
+const LEAD_EVENTS = new Set(['generate_lead'])
 const CONTACT_EVENTS = new Set(['phone_click', 'whatsapp_click'])
 
 let initialized = false
@@ -206,28 +213,29 @@ function loadMetaPixel() {
   window.fbq('track', 'PageView')
 }
 
-/** Map a site event to a Google Ads conversion and a Meta Pixel standard event. */
-function trackConversion(name, params = {}) {
-  if (typeof window === 'undefined' || !hasAnalyticsConsent()) return
+/** Google Ads lead conversion, sent through the existing gtag() setup. */
+function trackAdsConversion(params = {}) {
+  if (typeof window === 'undefined' || !ADS_ID || !ADS_CONVERSION_LABEL) return
+  const gtag = ensureGtag()
+  gtag('event', 'conversion', {
+    send_to: `${ADS_ID}/${ADS_CONVERSION_LABEL}`,
+    value: Number(params.value) || 1.0,
+    currency: params.currency || 'INR',
+  })
+}
+
+/** Meta Pixel standard events (consent required). */
+function trackMetaConversion(name, params = {}) {
+  if (typeof window === 'undefined' || !hasAnalyticsConsent() || typeof window.fbq !== 'function') return
 
   if (LEAD_EVENTS.has(name)) {
-    if (CONFIGURED_ADS_ID && ADS_CONVERSION_LABEL) {
-      const gtag = ensureGtag()
-      gtag('event', 'conversion', {
-        send_to: `${CONFIGURED_ADS_ID}/${ADS_CONVERSION_LABEL}`,
-        value: Number(params.value) || 0,
-        currency: params.currency || 'INR',
-      })
-    }
-    if (typeof window.fbq === 'function') {
-      window.fbq('track', 'Lead', {
-        content_name: params.package_name || params.subject || params.source || name,
-      })
-    }
+    window.fbq('track', 'Lead', {
+      content_name: params.package_name || params.subject || params.source || name,
+    })
     return
   }
 
-  if (CONTACT_EVENTS.has(name) && typeof window.fbq === 'function') {
+  if (CONTACT_EVENTS.has(name)) {
     window.fbq('track', 'Contact', { content_name: name })
   }
 }
@@ -274,12 +282,16 @@ export function trackEvent(name, params = {}) {
   if (lastEvent.key === key && now - lastEvent.at < EVENT_DEDUPE_MS) return
   lastEvent = { key, at: now }
 
-  if (isTrackingAllowed()) pushDataLayerEvent(name, params)
+  if (!isTrackingAllowed()) return
+
+  pushDataLayerEvent(name, params)
+  if (LEAD_EVENTS.has(name)) trackAdsConversion(params)
+
   if (!hasAnalyticsConsent()) return
 
   if (MEASUREMENT_ID) {
     loadGtag()
     window.gtag('event', name, params)
   }
-  trackConversion(name, params)
+  trackMetaConversion(name, params)
 }
