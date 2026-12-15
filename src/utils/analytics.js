@@ -14,7 +14,10 @@
  */
 
 const MEASUREMENT_ID = String((import.meta.env && import.meta.env.VITE_GA_MEASUREMENT_ID) || '').trim()
-const ADS_ID = String((import.meta.env && import.meta.env.VITE_GOOGLE_ADS_ID) || '').trim()
+/** Google Ads tag installed globally in index.html (all pages). */
+export const INSTALLED_ADS_ID = 'AW-18634027563'
+const CONFIGURED_ADS_ID = String((import.meta.env && import.meta.env.VITE_GOOGLE_ADS_ID) || '').trim()
+const ADS_ID = CONFIGURED_ADS_ID || INSTALLED_ADS_ID
 const ADS_CONVERSION_LABEL = String(
   (import.meta.env && import.meta.env.VITE_GOOGLE_ADS_CONVERSION_LABEL) || '',
 ).trim()
@@ -22,9 +25,9 @@ const PIXEL_ID = String((import.meta.env && import.meta.env.VITE_META_PIXEL_ID) 
 
 /** Container installed in index.html. Kept here for reference and tooling. */
 export const GTM_ID = 'GTM-NVCZD65G'
-export const adsConfigured = Boolean(ADS_ID)
+export const adsConfigured = Boolean(CONFIGURED_ADS_ID || ADS_CONVERSION_LABEL)
 export const pixelConfigured = Boolean(PIXEL_ID)
-export const analyticsConfigured = Boolean(MEASUREMENT_ID || ADS_ID || PIXEL_ID)
+export const analyticsConfigured = Boolean(MEASUREMENT_ID || CONFIGURED_ADS_ID || ADS_CONVERSION_LABEL || PIXEL_ID)
 
 const CONSENT_KEY = 'maqlaim_analytics_consent'
 const EVENT_DEDUPE_MS = 1200
@@ -142,7 +145,7 @@ function loadGtag() {
     transport_type: 'beacon',
   })
 
-  if (!document.querySelector(`script[data-ga4="${MEASUREMENT_ID}"]`)) {
+  if (!document.querySelector(`script[src*="gtag/js?id=${MEASUREMENT_ID}"]`)) {
     const script = document.createElement('script')
     script.async = true
     script.dataset.ga4 = MEASUREMENT_ID
@@ -156,11 +159,18 @@ function loadGoogleAds() {
   if (typeof window === 'undefined' || adsLoaded || !ADS_ID || !hasAnalyticsConsent()) return
   adsLoaded = true
 
+  // The installed Ads tag is already configured in index.html. Do not add a
+  // second script or a second config call for the same ID.
+  if (ADS_ID === INSTALLED_ADS_ID) {
+    ensureGtag()
+    return
+  }
+
   const gtag = ensureGtag()
   gtag('js', new Date())
   gtag('config', ADS_ID, { anonymize_ip: true })
 
-  if (!document.querySelector(`script[data-google-ads="${ADS_ID}"]`)) {
+  if (!document.querySelector(`script[src*="gtag/js?id=${ADS_ID}"]`)) {
     const script = document.createElement('script')
     script.async = true
     script.dataset.googleAds = ADS_ID
@@ -201,10 +211,10 @@ function trackConversion(name, params = {}) {
   if (typeof window === 'undefined' || !hasAnalyticsConsent()) return
 
   if (LEAD_EVENTS.has(name)) {
-    if (ADS_ID && ADS_CONVERSION_LABEL) {
+    if (CONFIGURED_ADS_ID && ADS_CONVERSION_LABEL) {
       const gtag = ensureGtag()
       gtag('event', 'conversion', {
-        send_to: `${ADS_ID}/${ADS_CONVERSION_LABEL}`,
+        send_to: `${CONFIGURED_ADS_ID}/${ADS_CONVERSION_LABEL}`,
         value: Number(params.value) || 0,
         currency: params.currency || 'INR',
       })
